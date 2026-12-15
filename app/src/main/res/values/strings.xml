@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">AirMouse</string>
+    <string name="notification_channel_name">AirMouse HID Service</string>
+    <string name="notification_title">AirMouse Aktif</string>
+    <string name="notification_text_waiting">Bluetooth bağlantısı bekleniyor…</string>
+    <string name="notification_text_connected">Bağlı — Fare ve klavye aktif</string>
+    <string name="status_connected">Bağlı</string>
+    <string name="status_waiting">Bağlantı Bekleniyor</string>
+    <string name="status_registering">HID Kaydediliyor…</string>
+    <string name="status_error">Hata</string>
+    <string name="gesture_warning">Sistem el hareketleri açık.\nÇakışmayı önlemek için kapatın.</string>
+    <string name="gesture_settings_button">Ayarlara Git</string>
+    <string name="sensitivity_label">DPI: %1$.0f</string>
+    <string name="long_press_hint">Uzun bas → Masaüstünü Göster</string>
+    <string name="permission_rationale">AirMouse, Bluetooth fare ve klavye olarak çalışmak için bu izinlere ihtiyaç duyar.</string>
+</resources>

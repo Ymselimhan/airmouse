@@ -1,0 +1,25 @@
+# Gradle & Build
+.gradle/
+build/
+app/build/
+.kotlin/
+
+# Local configuration
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# Android binaries & signing keys
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# OS / Misc
+.DS_Store
+captures/
+.cxx/
+memory-bank/
+.agents/
