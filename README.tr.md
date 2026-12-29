@@ -2,13 +2,21 @@
 
 # AirMouse (Wear OS)
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v1.1.1-00D2FF)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v1.7.4-00D2FF)
 ![Platform](https://img.shields.io/badge/platform-Wear%20OS%203%2B-brightgreen)
 ![Min SDK](https://img.shields.io/badge/minSdk-30-blue)
 ![Target SDK](https://img.shields.io/badge/targetSdk-36-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-purple)
 
 **AirMouse**, akıllı saatinizi herhangi bir USB alıcıya veya hedef cihazda çalışan ek sunucu yazılımına ihtiyaç duymadan, doğrudan Android'in yerleşik `BluetoothHidDevice` API'sini kullanarak donanımsal bir **Bluetooth HID Fare, Klavye, Medya ve Kısayol Kumandası**na dönüştüren bağımsız bir Wear OS uygulamasıdır.
+
+### `v1.7.4` Yenilikleri
+- **100Hz Düşük Gecikmeli İmleç:** `GyroSensorThread` üzerinde 100Hz (`maxReportLatencyUs = 0`) örnekleme, adaptif EMA filtresi (`0.35 → 0.85`) ve `6ms` sıfır-jitter HID rapor gönderimi.
+- **2x / 3x Çimdik Tıklama:** İzole `PinchSensorThread` (`2x Çimdik → Sol Tık`, `3x Çimdik → Sağ Tık`, `320ms` ritim penceresi ve `320ms` mikro-titreme sönümleme).
+- **Avuç Yukarı (Palm-Up) Sürükle-Bırak:** Avucunu yukarı çevirerek (`TYPE_GRAVITY`) sol tuşu basılı tutup pencere/dosya sürükleme (otomatik eksen çevrimiyle); elini normale çevirince bırakma.
+- **Canlı Klavye (TR-Q / EN):** Wear OS klavyesinden yazılan her harfin, sınırsız Backspace ve Enter tuşlarının anlık Bluetooth HID ile PC'ye aktarımı.
+- **WowMouse Tarzı Canlı Dış Halkalı GUI:** Bağlıyken yeşil, tıkta cyan, sürüklerken turuncu parlayan dış halka, canlı sol/sağ tık gösteren merkez fare ikonu ve tek dokunuşla klasik tuşlar modu.
+- **Nova Watch Hub Köprüsü:** İmza korumalı `HubBridgeReceiver` ile telefondan canlı DPI, çimdik hassasiyeti, Now Bar ve kısayol düzenleme.
 
 ---
 

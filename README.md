@@ -2,13 +2,21 @@
 
 # AirMouse for Wear OS
 
-![Version](https://img.shields.io/badge/version-v1.1.1-00D2FF)
+![Version](https://img.shields.io/badge/version-v1.7.4-00D2FF)
 ![Platform](https://img.shields.io/badge/platform-Wear%20OS%203%2B-brightgreen)
 ![Min SDK](https://img.shields.io/badge/minSdk-30-blue)
 ![Target SDK](https://img.shields.io/badge/targetSdk-36-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-purple)
 
 **AirMouse** is a standalone Wear OS application that turns your smartwatch into a hardware-level **Bluetooth HID Mouse, Keyboard, Media & Shortcut Controller** using Android's native `BluetoothHidDevice` API. No USB dongle, companion server, or host-side software is required.
+
+### What's New in `v1.7.4`
+- **100Hz Low-Latency Cursor:** Dedicated `GyroSensorThread` at 100Hz (`maxReportLatencyUs = 0`), adaptive EMA smoothing (`0.35 → 0.85`), and `6ms` zero-jitter HID reporting.
+- **2x / 3x Pinch Clicks:** Isolated `PinchSensorThread` (`2x Pinch → Left Click`, `3x Pinch → Right Click` with `320ms` rhythm window and `320ms` micro-tremor damping).
+- **Palm-Up Drag & Drop:** Flip wrist palm-up (`TYPE_GRAVITY` hysteresis) to hold left click and drag windows/files with automatic axis inversion; flip back to release.
+- **Live Keyboard (TR-Q / EN):** Real-time Wear OS IME to PC Bluetooth HID keystroke streaming with Turkish-Q/US-EN layout toggle, unlimited Backspace, and Enter.
+- **WowMouse-Style Live Ring GUI:** Minimalist OLED mouse screen with live outer status ring (green connected, cyan click, amber drag), interactive left/right mouse graphic, and one-tap classic controls toggle.
+- **Nova Watch Hub Bridge:** Signature-protected `HubBridgeReceiver` for live DPI, sensitivity, Now Bar, and shortcut sync from the paired Android phone.
 
 ---
 
