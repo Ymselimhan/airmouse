@@ -134,9 +134,17 @@ class HidService : Service() {
         settingsManager = SettingsManager(applicationContext)
         hidManager = HidManager(applicationContext)
         gestureHandler = GestureHandler(hidManager.reportSender, settingsManager)
-        gyroscopeManager = GyroscopeManager(applicationContext, hidManager.reportSender, settingsManager) {
-            gestureHandler.getCurrentButtons()
-        }
+        gyroscopeManager = GyroscopeManager(
+            context = applicationContext,
+            reportSender = hidManager.reportSender,
+            settingsManager = settingsManager,
+            currentButtons = { gestureHandler.getCurrentButtons() },
+            onDoublePinch = { gestureHandler.triggerLeftClick() },
+            onTriplePinch = { gestureHandler.triggerRightClick() },
+            onPalmDragChanged = { active ->
+                if (active) gestureHandler.startDrag() else gestureHandler.stopDrag()
+            }
+        )
 
         hidManager.onDeviceConnectedListener = { device ->
             val name = device.getDisplayName()

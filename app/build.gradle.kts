@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "com.airmouse"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.airmouse"
         minSdk = 30
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 22
+        versionName = "1.7.4"
     }
 
     buildTypes {

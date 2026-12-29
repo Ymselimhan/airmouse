@@ -6,6 +6,9 @@ import com.airmouse.hid.HidDescriptors
 import com.airmouse.hid.HidReportSender
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -31,8 +34,17 @@ class GestureHandler(
         private const val TAG = "GestureHandler"
     }
 
+    data class ClickFeedback(val type: String = "", val seq: Long = 0L)
+
     private val job = kotlinx.coroutines.SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + job)
+
+    private val _lastClickFeedback = MutableStateFlow(ClickFeedback())
+    val lastClickFeedback: StateFlow<ClickFeedback> = _lastClickFeedback.asStateFlow()
+
+    private fun emitClickFeedback(type: String) {
+        _lastClickFeedback.value = ClickFeedback(type, _lastClickFeedback.value.seq + 1L)
+    }
 
     /**
      * Cancel the internal coroutine scope.
@@ -46,7 +58,70 @@ class GestureHandler(
     @Volatile
     private var currentButtons: Int = 0
 
+    private val _isDragging = MutableStateFlow(false)
+    val isDragging: StateFlow<Boolean> = _isDragging.asStateFlow()
+
     fun getCurrentButtons(): Int = currentButtons
+
+    /**
+     * Start holding left mouse button for drag-and-drop.
+     */
+    fun startDrag() {
+        if (!reportSender.isReady() || _isDragging.value) return
+        currentButtons = currentButtons or HidDescriptors.BUTTON_LEFT
+        _isDragging.value = true
+        scope.launch {
+            reportSender.sendMouseReport(buttons = currentButtons, dx = 0, dy = 0, wheel = 0)
+        }
+    }
+
+    /**
+     * Toggle left mouse button hold for drag-and-drop (window/file dragging).
+     */
+    fun toggleDrag(): Boolean {
+        if (!reportSender.isReady()) return false
+        return if (_isDragging.value) {
+            stopDrag()
+            false
+        } else {
+            startDrag()
+            true
+        }
+    }
+
+    /**
+     * Release drag hold if currently active.
+     */
+    fun stopDrag() {
+        if (!_isDragging.value && (currentButtons and HidDescriptors.BUTTON_LEFT) == 0) return
+        currentButtons = currentButtons and HidDescriptors.BUTTON_LEFT.inv()
+        _isDragging.value = false
+        if (reportSender.isReady()) {
+            scope.launch {
+                reportSender.sendMouseReport(buttons = currentButtons, dx = 0, dy = 0, wheel = 0)
+            }
+        }
+    }
+
+    /**
+     * Stream live typed text to the connected host via HID keyboard.
+     */
+    fun sendLiveText(text: String, turkishLayout: Boolean = true) {
+        if (!reportSender.isReady() || text.isEmpty()) return
+        scope.launch {
+            reportSender.sendLiveText(text, turkishLayout)
+        }
+    }
+
+    /**
+     * Send a single HID key tap (e.g., Backspace, Enter, Escape).
+     */
+    fun sendKeyTap(keyCode: Int, modifiers: Int = 0) {
+        if (!reportSender.isReady()) return
+        scope.launch {
+            reportSender.sendKeyTap(modifiers, keyCode)
+        }
+    }
 
     /**
      * Handle a key down event. Returns true if the key was consumed
@@ -91,6 +166,11 @@ class GestureHandler(
      */
     fun triggerLeftClick() {
         if (!reportSender.isReady()) return
+        if (_isDragging.value) {
+            stopDrag()
+            return
+        }
+        emitClickFeedback("LEFT")
         scope.launch {
             reportSender.sendMouseClick(HidDescriptors.BUTTON_LEFT)
         }
@@ -101,6 +181,7 @@ class GestureHandler(
      */
     fun triggerDoubleClick() {
         if (!reportSender.isReady()) return
+        emitClickFeedback("DOUBLE")
         scope.launch {
             reportSender.sendMouseClick(HidDescriptors.BUTTON_LEFT)
             kotlinx.coroutines.delay(50)
@@ -114,6 +195,7 @@ class GestureHandler(
      */
     fun triggerRightClick() {
         if (!reportSender.isReady()) return
+        emitClickFeedback("RIGHT")
         scope.launch {
             reportSender.sendMouseClick(HidDescriptors.BUTTON_RIGHT)
         }

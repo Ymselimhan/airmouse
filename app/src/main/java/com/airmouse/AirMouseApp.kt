@@ -1,11 +1,14 @@
 package com.airmouse
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,6 +28,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
@@ -35,9 +41,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,12 +60,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import android.annotation.SuppressLint
 import android.content.Context
 import android.bluetooth.BluetoothDevice
@@ -85,7 +102,12 @@ import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.onehandedgesture.OneHandedGestureAction
+import androidx.wear.compose.material3.onehandedgesture.OneHandedGesturePriority
+import androidx.wear.compose.material3.onehandedgesture.oneHandedGesture
+import androidx.wear.compose.material3.onehandedgesture.rememberOneHandedGestureConfiguration
 import com.airmouse.gesture.GestureHandler
+import com.airmouse.hid.HidDescriptors
 import com.airmouse.hid.HidManager
 import com.airmouse.sensor.GyroscopeManager
 import com.airmouse.ui.components.StatusIndicator
@@ -117,7 +139,7 @@ private val WearScalingParams = ScalingLazyColumnDefaults.scalingParams(
  * Screen enum for navigation between Home and Mouse screens.
  */
 private enum class Screen {
-    HOME, DEVICE_SELECTION, MOUSE, SETTINGS, SHORTCUTS, GUIDE
+    HOME, DEVICE_SELECTION, MOUSE, KEYBOARD, SETTINGS, SHORTCUTS, GUIDE
 }
 
 /**
@@ -147,6 +169,7 @@ fun AirMouseApp(
         BackHandler(enabled = currentScreen != Screen.HOME) {
             currentScreen = when (currentScreen) {
                 Screen.SHORTCUTS -> Screen.MOUSE
+                Screen.KEYBOARD -> Screen.MOUSE
                 Screen.GUIDE -> Screen.HOME
                 Screen.SETTINGS -> Screen.HOME
                 Screen.DEVICE_SELECTION -> Screen.HOME
@@ -184,7 +207,13 @@ fun AirMouseApp(
                     gestureHandler = gestureHandler,
                     settingsManager = settingsManager,
                     onNavigateBack = { currentScreen = Screen.HOME },
-                    onOpenShortcuts = { currentScreen = Screen.SHORTCUTS }
+                    onOpenShortcuts = { currentScreen = Screen.SHORTCUTS },
+                    onOpenKeyboard = { currentScreen = Screen.KEYBOARD }
+                )
+                Screen.KEYBOARD -> LiveKeyboardScreen(
+                    hidManager = hidManager,
+                    gestureHandler = gestureHandler,
+                    onNavigateBack = { currentScreen = Screen.MOUSE }
                 )
                 Screen.SETTINGS -> SettingsScreen(
                     settingsManager = settingsManager,
@@ -699,13 +728,60 @@ private fun MouseScreen(
     gestureHandler: GestureHandler,
     settingsManager: SettingsManager,
     onNavigateBack: () -> Unit,
-    onOpenShortcuts: () -> Unit
+    onOpenShortcuts: () -> Unit,
+    onOpenKeyboard: () -> Unit
 ) {
     val connectionState by hidManager.connectionState.collectAsStateWithLifecycle()
     val deviceName by hidManager.connectedDeviceName.collectAsStateWithLifecycle()
     val isConnected = connectionState == HidManager.ConnectionState.CONNECTED
+    val isDragging by gestureHandler.isDragging.collectAsStateWithLifecycle()
+    val clickFeedback by gestureHandler.lastClickFeedback.collectAsStateWithLifecycle()
 
     val sensitivity by settingsManager.sensitivity.collectAsStateWithLifecycle()
+
+    // Toggle between WowMouse-style clean view (default) and full classic button grid
+    var showFullControls by remember { mutableStateOf(false) }
+
+    // Live click flash driven by BOTH on-screen taps and pinch gestures
+    var activeClickType by remember { mutableStateOf("") }
+    LaunchedEffect(clickFeedback.seq) {
+        if (clickFeedback.seq > 0L) {
+            activeClickType = clickFeedback.type
+            kotlinx.coroutines.delay(220)
+            activeClickType = ""
+        }
+    }
+
+    // Current time for minimal top clock in clean mode
+    var clockText by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        while (true) {
+            clockText = fmt.format(java.util.Date())
+            kotlinx.coroutines.delay(15_000)
+        }
+    }
+
+    val ringColor by animateColorAsState(
+        targetValue = when {
+            !isConnected -> Color(0xFF2E3538)
+            isDragging -> Color(0xFFFFA726)
+            activeClickType.isNotEmpty() -> Color(0xFF00D2FF)
+            else -> Color(0xFF00E676)
+        },
+        animationSpec = tween(160),
+        label = "ringColor"
+    )
+
+    // Official Wear OS One-Handed Gestures (Double Pinch → Left Click, Wrist Turn → Right Click)
+    val leftClickGestureConfig = rememberOneHandedGestureConfiguration(
+        action = OneHandedGestureAction.Primary,
+        priority = OneHandedGesturePriority.Clickable
+    )
+    val rightClickGestureConfig = rememberOneHandedGestureConfiguration(
+        action = OneHandedGestureAction.Dismiss,
+        priority = OneHandedGesturePriority.Clickable
+    )
 
     // Flash state for button press feedback
     var leftClickFlash by remember { mutableStateOf(false) }
@@ -740,6 +816,7 @@ private fun MouseScreen(
                     }
                 }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    gestureHandler.stopDrag()
                     gyroscopeManager.isMouseScreenActive = false
                     gyroscopeManager.stop()
                 }
@@ -749,6 +826,7 @@ private fun MouseScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            gestureHandler.stopDrag()
             gyroscopeManager.isMouseScreenActive = false
             gyroscopeManager.stop()
         }
@@ -786,58 +864,349 @@ private fun MouseScreen(
             }
             .focusRequester(focusRequester)
             .focusable()
-            // Full-screen long press → Show Desktop
-            .pointerInput(isConnected) {
-                detectTapGestures(
-                    onLongPress = {
-                        if (isConnected) {
-                            view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                            gestureHandler.triggerShowDesktop()
+            // Full-screen long press → Show Desktop (in full controls mode)
+            .pointerInput(isConnected, showFullControls) {
+                if (showFullControls) {
+                    detectTapGestures(
+                        onLongPress = {
+                            if (isConnected) {
+                                view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                                gestureHandler.triggerShowDesktop()
+                            }
                         }
-                    }
-                )
+                    )
+                }
             },
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = 10.dp, bottom = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // ── 1. TOP: Status Indicator ─────────────────────────────
-            StatusIndicator(
-                state = connectionState,
-                deviceName = deviceName
+        // WowMouse-style Live Outer Status Ring around round Wear OS screen
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 3.5.dp.toPx()
+            drawCircle(
+                color = ringColor,
+                radius = (size.minDimension / 2f) - (strokePx / 2f) - 1.dp.toPx(),
+                style = Stroke(width = strokePx)
             )
+        }
 
-            if (isConnected) {
-                // ── 2. TOOLBAR: Back, DPI Stepper, 2x Double Click, Shortcuts ──
+        if (isConnected && !showFullControls) {
+            // ==========================================================
+            // CLEAN WOWMOUSE-STYLE VIEW (Default)
+            // ==========================================================
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 14.dp, bottom = 18.dp, start = 14.dp, end = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Top: Clock + Connected Device Pill
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = clockText,
+                        color = Color(0xFFB0BEC5),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.clickable {
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            onNavigateBack()
+                        }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(ringColor, CircleButtonShape)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = deviceName ?: "Bağlı",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Center: Interactive Live Mouse Graphic + Status/DPI Pill
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(74.dp)
+                            .background(
+                                color = when {
+                                    isDragging -> Color(0xFF2B1B05)
+                                    activeClickType.isNotEmpty() -> Color(0xFF062533)
+                                    else -> Color(0xFF0E1612)
+                                },
+                                shape = CircleButtonShape
+                            )
+                            .border(
+                                width = 1.5.dp,
+                                color = ringColor.copy(alpha = 0.65f),
+                                shape = CircleButtonShape
+                            )
+                            .oneHandedGesture(
+                                gestureConfiguration = leftClickGestureConfig,
+                                onGestureLabel = "Sol Tık"
+                            ) {
+                                view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                gestureHandler.triggerLeftClick()
+                            }
+                            .pointerInput(isConnected) {
+                                detectTapGestures(
+                                    onTap = {
+                                        view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                        gestureHandler.triggerLeftClick()
+                                    },
+                                    onDoubleTap = {
+                                        view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                        gestureHandler.triggerDoubleClick()
+                                    },
+                                    onLongPress = {
+                                        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                                        gestureHandler.toggleDrag()
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val leftLit = isDragging || activeClickType == "LEFT" || activeClickType == "DOUBLE"
+                        val rightLit = activeClickType == "RIGHT"
+                        val activeAccent = if (isDragging) Color(0xFFFFA726) else Color(0xFF00D2FF)
+
+                        // Minimalist Live Mouse Vector (left/right halves light up on click/pinch/drag)
+                        Canvas(modifier = Modifier.size(32.dp, 44.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val splitY = h * 0.44f
+                            val bodyColor = Color(0xFF1F2B26)
+                            val outlineColor = ringColor
+
+                            // Mouse body
+                            drawRoundRect(
+                                color = bodyColor,
+                                topLeft = Offset.Zero,
+                                size = Size(w, h),
+                                cornerRadius = CornerRadius(w * 0.48f, w * 0.48f)
+                            )
+
+                            // Left button highlight
+                            if (leftLit) {
+                                drawRoundRect(
+                                    color = activeAccent.copy(alpha = 0.85f),
+                                    topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
+                                    size = Size(w / 2f - 2.5.dp.toPx(), splitY - 2.dp.toPx()),
+                                    cornerRadius = CornerRadius(w * 0.35f, w * 0.35f)
+                                )
+                            }
+
+                            // Right button highlight
+                            if (rightLit) {
+                                drawRoundRect(
+                                    color = activeAccent.copy(alpha = 0.85f),
+                                    topLeft = Offset(w / 2f + 0.5.dp.toPx(), 2.dp.toPx()),
+                                    size = Size(w / 2f - 2.5.dp.toPx(), splitY - 2.dp.toPx()),
+                                    cornerRadius = CornerRadius(w * 0.35f, w * 0.35f)
+                                )
+                            }
+
+                            // Body outline
+                            drawRoundRect(
+                                color = outlineColor,
+                                topLeft = Offset.Zero,
+                                size = Size(w, h),
+                                cornerRadius = CornerRadius(w * 0.48f, w * 0.48f),
+                                style = Stroke(width = 1.8.dp.toPx())
+                            )
+
+                            // Horizontal divider & vertical center split
+                            drawLine(
+                                color = outlineColor.copy(alpha = 0.7f),
+                                start = Offset(1.dp.toPx(), splitY),
+                                end = Offset(w - 1.dp.toPx(), splitY),
+                                strokeWidth = 1.2.dp.toPx()
+                            )
+                            drawLine(
+                                color = outlineColor.copy(alpha = 0.7f),
+                                start = Offset(w / 2f, 1.dp.toPx()),
+                                end = Offset(w / 2f, splitY),
+                                strokeWidth = 1.2.dp.toPx()
+                            )
+
+                            // Scroll wheel pill
+                            drawRoundRect(
+                                color = outlineColor,
+                                topLeft = Offset(w / 2f - 2.dp.toPx(), h * 0.14f),
+                                size = Size(4.dp.toPx(), h * 0.18f),
+                                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                            )
+                        }
+                    }
+
+                    // Status / DPI quick-cycle chip
+                    val statusLabel = when {
+                        isDragging -> "Sürükleniyor ●"
+                        activeClickType == "LEFT" -> "Sol Tık"
+                        activeClickType == "DOUBLE" -> "Çift Tık"
+                        activeClickType == "RIGHT" -> "Sağ Tık"
+                        else -> "DPI ${sensitivity.toInt()}"
+                    }
+                    Text(
+                        text = statusLabel,
+                        color = if (isDragging || activeClickType.isNotEmpty()) ringColor else Color(0xFF90A4AE),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .background(Color(0xFF14181A), CircleButtonShape)
+                            .border(BorderGray33, CircleButtonShape)
+                            .clickable {
+                                val nextPreset = when {
+                                    sensitivity < 15f -> 20f
+                                    sensitivity < 30f -> 35f
+                                    else -> 10f
+                                }
+                                settingsManager.setSensitivity(nextPreset)
+                                view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                    )
+                }
+
+                // Bottom Arc: 3 Circular Action Icons (Controls · Shortcuts · Live Keyboard)
                 Row(
-                    modifier = Modifier.fillMaxWidth(0.88f),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(0.72f),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Home (Navigate Back) Button
+                    // Toggle Full Classic Controls
                     Button(
                         onClick = {
                             view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                            onNavigateBack()
+                            showFullControls = true
                         },
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(34.dp),
                         shape = CircleButtonShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF141414),
-                            contentColor = Color(0xFFAAAAAA)
+                            contentColor = Color(0xFFCFD8DC)
                         ),
                         border = BorderGray33,
                         contentPadding = PaddingValues(0.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Text("◀", fontSize = 10.sp, textAlign = TextAlign.Center)
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.TouchApp,
+                                contentDescription = "Tuşlar",
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
+
+                    // Shortcuts
+                    Button(
+                        onClick = {
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            onOpenShortcuts()
+                        },
+                        modifier = Modifier.size(34.dp),
+                        shape = CircleButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF141414),
+                            contentColor = Color(0xFF00D2FF)
+                        ),
+                        border = BorderGray33,
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Kısayollar",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // Live Keyboard (WowMouse green accent)
+                    Button(
+                        onClick = {
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            gestureHandler.stopDrag()
+                            onOpenKeyboard()
+                        },
+                        modifier = Modifier.size(34.dp),
+                        shape = CircleButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF103322),
+                            contentColor = Color(0xFF00E676)
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00C853)),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Keyboard,
+                                contentDescription = "Klavye",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // ==========================================================
+            // FULL CONTROLS / DISCONNECTED VIEW
+            // ==========================================================
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 12.dp, bottom = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // ── 1. TOP: Status Indicator ─────────────────────────────
+                StatusIndicator(
+                    state = connectionState,
+                    deviceName = deviceName
+                )
+
+                if (isConnected) {
+                    // ── 2. TOOLBAR: Clean View, DPI Stepper, 2x Double Click, Shortcuts ──
+                    Row(
+                        modifier = Modifier.fillMaxWidth(0.86f),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Back to Clean WowMouse View
+                        Button(
+                            onClick = {
+                                view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                showFullControls = false
+                            },
+                            modifier = Modifier.size(26.dp),
+                            shape = CircleButtonShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF103322),
+                                contentColor = Color(0xFF00E676)
+                            ),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00C853)),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Text("◀", fontSize = 10.sp, textAlign = TextAlign.Center)
+                            }
+                        }
 
                     // DPI Stepper Pill
                     Row(
@@ -867,7 +1236,17 @@ private fun MouseScreen(
                             color = Color.White,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 4.dp)
+                            modifier = Modifier
+                                .clickable {
+                                    val nextPreset = when {
+                                        sensitivity < 15f -> 20f
+                                        sensitivity < 30f -> 35f
+                                        else -> 10f
+                                    }
+                                    settingsManager.setSensitivity(nextPreset)
+                                    view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                }
+                                .padding(horizontal = 4.dp)
                         )
 
                         Box(
@@ -953,7 +1332,7 @@ private fun MouseScreen(
                         normalContent = Color.White,
                         flashContent = Color(0xFF00D2FF),
                         enabled = true,
-                        modifier = Modifier.weight(1f).height(35.dp),
+                        modifier = Modifier.weight(1f).height(32.dp),
                         onClick = {
                             view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                             backClickFlash = true
@@ -971,7 +1350,7 @@ private fun MouseScreen(
                         normalContent = Color.White,
                         flashContent = Color(0xFF00D2FF),
                         enabled = true,
-                        modifier = Modifier.weight(1f).height(35.dp),
+                        modifier = Modifier.weight(1f).height(32.dp),
                         onClick = {
                             view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                             forwardClickFlash = true
@@ -988,15 +1367,25 @@ private fun MouseScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     MouseClickButton(
-                        label = "Sol Tık",
-                        subLabel = "L Click",
-                        isFlashing = leftClickFlash,
+                        label = if (isDragging) "Bırak ●" else "Sol Tık",
+                        subLabel = if (isDragging) "Sürükleniyor" else "L Click",
+                        isFlashing = leftClickFlash || isDragging,
                         normalContainer = Color(0xFF141414),
-                        flashContainer = Color(0xFF003366),
+                        flashContainer = if (isDragging) Color(0xFF1B4332) else Color(0xFF003366),
                         normalContent = Color.White,
-                        flashContent = Color(0xFF00D2FF),
+                        flashContent = if (isDragging) Color(0xFF00E676) else Color(0xFF00D2FF),
                         enabled = true,
-                        modifier = Modifier.weight(1f).height(42.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .oneHandedGesture(
+                                gestureConfiguration = leftClickGestureConfig,
+                                onGestureLabel = "Sol Tık"
+                            ) {
+                                view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                leftClickFlash = true
+                                gestureHandler.triggerLeftClick()
+                            },
                         onClick = {
                             view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                             leftClickFlash = true
@@ -1014,7 +1403,17 @@ private fun MouseScreen(
                         normalContent = Color.White,
                         flashContent = Color(0xFF00D2FF),
                         enabled = true,
-                        modifier = Modifier.weight(1f).height(42.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .oneHandedGesture(
+                                gestureConfiguration = rightClickGestureConfig,
+                                onGestureLabel = "Sağ Tık"
+                            ) {
+                                view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                rightClickFlash = true
+                                gestureHandler.triggerRightClick()
+                            },
                         onClick = {
                             view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                             rightClickFlash = true
@@ -1024,14 +1423,93 @@ private fun MouseScreen(
                     )
                 }
 
-                // ── 5. BOTTOM: Control hints ──────────────────────────
-                Text(
-                    text = "Kadran: Scroll  ·  Uzun Bas: Win+D",
-                    color = Color(0xFF4A5A65),
-                    textAlign = TextAlign.Center,
-                    fontSize = 8.sp,
-                    maxLines = 1
-                )
+                // ── 5. BOTTOM: Live Keyboard (green) + Drag-and-Drop Toggle ──
+                Row(
+                    modifier = Modifier.fillMaxWidth(0.74f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Live Keyboard Button (WowMouse-style green pill)
+                    Button(
+                        onClick = {
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            gestureHandler.stopDrag()
+                            onOpenKeyboard()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(27.dp),
+                        shape = CircleButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF113826),
+                            contentColor = Color(0xFF00E676)
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00C853)),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Keyboard,
+                                contentDescription = "Klavye",
+                                modifier = Modifier.size(13.dp),
+                                tint = Color(0xFF00E676)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Klavye",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Drag-and-Drop Toggle Button (holds Left Click while moving wrist)
+                    Button(
+                        onClick = {
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                            gestureHandler.toggleDrag()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(27.dp),
+                        shape = CircleButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isDragging) Color(0xFF4A2800) else Color(0xFF141414),
+                            contentColor = if (isDragging) Color(0xFFFFB74D) else Color(0xFFCCCCCC)
+                        ),
+                        border = if (isDragging) {
+                            androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFFA726))
+                        } else {
+                            BorderGray33
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenWith,
+                                contentDescription = "Sürükle",
+                                modifier = Modifier.size(12.dp),
+                                tint = if (isDragging) Color(0xFFFFB74D) else Color(0xFFAAAAAA)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = if (isDragging) "Tutuyor" else "Sürükle",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             } else {
                 // Disconnected fallback state
                 Column(
@@ -1080,7 +1558,7 @@ private fun MouseScreen(
                 }
             }
         }
-
+        }
     }
 }
 
@@ -1127,6 +1605,7 @@ private fun MouseClickButton(
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
     ) {
         Column(
+            modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -1134,19 +1613,275 @@ private fun MouseClickButton(
                 text = label,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                lineHeight = 14.sp
+                lineHeight = 14.sp,
+                textAlign = TextAlign.Center
             )
             Text(
                 text = subLabel,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.Normal,
                 lineHeight = 9.sp,
+                textAlign = TextAlign.Center,
                 color = if (isFlashing) Color(0xFF80E5FF) else Color(0xFF888888)
             )
         }
     }
 }
 
+
+// ==================================================================
+// Live Keyboard Screen — real-time Wear OS IME to PC HID streaming
+// ==================================================================
+
+@Composable
+private fun LiveKeyboardScreen(
+    hidManager: HidManager,
+    gestureHandler: GestureHandler,
+    onNavigateBack: () -> Unit
+) {
+    val connectionState by hidManager.connectionState.collectAsStateWithLifecycle()
+    val isConnected = connectionState == HidManager.ConnectionState.CONNECTED
+    val view = LocalView.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val inputFocusRequester = remember { FocusRequester() }
+
+    // Sentinel prefix allows unlimited Backspace presses even when visibly empty
+    val sentinel = "\u200B"
+    var fieldText by remember { mutableStateOf(sentinel) }
+    var lastSentPreview by remember { mutableStateOf("") }
+    var turkishLayout by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(120)
+        inputFocusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top Header: Title + TR/EN Layout Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(0.86f),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Keyboard,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = Color(0xFF00E676)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Canlı Klavye",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        turkishLayout = !turkishLayout
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    },
+                    modifier = Modifier.height(22.dp).width(38.dp),
+                    shape = CircleButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF1A1A1A),
+                        contentColor = Color(0xFF00E676)
+                    ),
+                    border = BorderGray33,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (turkishLayout) "TR" else "EN",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // Live Input Box — tapping opens/focuses Wear OS keyboard
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .height(42.dp)
+                    .background(Color(0xFF111915), RoundCardShape)
+                    .border(
+                        androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (isConnected) Color(0xFF00C853) else Color(0xFF444444)
+                        ),
+                        RoundCardShape
+                    )
+                    .clickable {
+                        inputFocusRequester.requestFocus()
+                        keyboardController?.show()
+                    }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                val visibleText = fieldText.removePrefix(sentinel)
+                if (visibleText.isEmpty()) {
+                    Text(
+                        text = if (lastSentPreview.isNotEmpty()) lastSentPreview else "Yazmak için dokun…",
+                        color = Color(0xFF6A7A72),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                BasicTextField(
+                    value = fieldText,
+                    onValueChange = { newVal ->
+                        if (!isConnected) return@BasicTextField
+                        val oldClean = fieldText.removePrefix(sentinel)
+                        // User pressed Backspace when visibly empty (sentinel deleted)
+                        if (newVal.isEmpty()) {
+                            gestureHandler.sendKeyTap(HidDescriptors.KEY_BACKSPACE)
+                            fieldText = sentinel
+                            return@BasicTextField
+                        }
+                        val newClean = newVal.removePrefix(sentinel)
+
+                        // Compute minimal diff between oldClean and newClean
+                        var common = 0
+                        val minLen = minOf(oldClean.length, newClean.length)
+                        while (common < minLen && oldClean[common] == newClean[common]) {
+                            common++
+                        }
+                        val deletedCount = oldClean.length - common
+                        val addedText = newClean.substring(common)
+
+                        if (deletedCount > 0) {
+                            gestureHandler.sendLiveText("\b".repeat(deletedCount), turkishLayout)
+                        }
+                        if (addedText.isNotEmpty()) {
+                            gestureHandler.sendLiveText(addedText, turkishLayout)
+                            lastSentPreview = newClean.takeLast(20)
+                        }
+
+                        // Keep sentinel so Backspace always works; prevent huge buffer
+                        fieldText = if (newClean.length > 40) {
+                            sentinel + newClean.takeLast(12)
+                        } else {
+                            sentinel + newClean
+                        }
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    cursorBrush = SolidColor(Color(0xFF00E676)),
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Send
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (isConnected) {
+                                gestureHandler.sendKeyTap(HidDescriptors.KEY_ENTER)
+                            }
+                            fieldText = sentinel
+                        },
+                        onDone = {
+                            if (isConnected) {
+                                gestureHandler.sendKeyTap(HidDescriptors.KEY_ENTER)
+                            }
+                            fieldText = sentinel
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(inputFocusRequester)
+                )
+            }
+
+            // Quick Action Row: Backspace, Enter, Open IME
+            Row(
+                modifier = Modifier.fillMaxWidth(0.90f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                        if (isConnected) gestureHandler.sendKeyTap(HidDescriptors.KEY_BACKSPACE)
+                    },
+                    modifier = Modifier.weight(1f).height(30.dp),
+                    shape = RoundDeviceShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF181818),
+                        contentColor = Color.White
+                    ),
+                    border = BorderGray33,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("⌫ Sil", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                        if (isConnected) gestureHandler.sendKeyTap(HidDescriptors.KEY_ENTER)
+                        fieldText = sentinel
+                    },
+                    modifier = Modifier.weight(1f).height(30.dp),
+                    shape = RoundDeviceShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF113826),
+                        contentColor = Color(0xFF00E676)
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00C853)),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("↵ Enter", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // Back to Mouse Screen
+            Button(
+                onClick = {
+                    keyboardController?.hide()
+                    view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    onNavigateBack()
+                },
+                modifier = Modifier.fillMaxWidth(0.62f).height(26.dp),
+                shape = CircleButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF141414),
+                    contentColor = Color(0xFFAAAAAA)
+                ),
+                border = BorderGray33,
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("◀ Fareye Dön", fontSize = 10.sp)
+                }
+            }
+        }
+    }
+}
 
 // ==================================================================
 // Guide Screen & Guide Card
@@ -1161,14 +1896,16 @@ private data class GuideItemData(
 )
 
 private val GUIDE_ITEMS = listOf(
-    GuideItemData(1, Icons.Default.PlayArrow, "Bilek Hareketi", "Fare imlecini serbestçe yönetir"),
-    GuideItemData(2, Icons.Default.Check, "Sol & Sağ Tık", "Ekrandaki butonlarla tıklama"),
-    GuideItemData(3, Icons.Default.Done, "Çift Tıklama [2x]", "Peş peşe hızlı iki sol tık"),
-    GuideItemData(4, Icons.Default.Refresh, "Dönen Kadran", "Sayfayı yukarı/aşağı kaydırır"),
-    GuideItemData(5, Icons.AutoMirrored.Filled.ArrowBack, "Geri & İleri [◀ ▶]", "Tarayıcıda sayfa geçişleri"),
-    GuideItemData(6, Icons.Default.Add, "Kısayollar [+]", "Klavye, Medya & Sunum tuşları"),
-    GuideItemData(7, Icons.Default.Settings, "Uzun Basma", "Masaüstünü gösterir (Win+D)"),
-    GuideItemData(8, Icons.Default.Bluetooth, "Hızlı Bağlan", "Son cihaza tek tıkla bağlanır")
+    GuideItemData(1, Icons.Default.PlayArrow, "Bilek Hareketi", "100Hz akıcı jiroskop ile imleci yönetir", Color(0xFF00D2FF)),
+    GuideItemData(2, Icons.Default.Check, "Çimdik Tıklama", "2x Çimdik: Sol Tık · 3x Çimdik: Sağ Tık", Color(0xFF00E676)),
+    GuideItemData(3, Icons.Default.Keyboard, "Canlı Klavye", "Yeşil butonla saatten PC'ye anlık yaz (TR/EN)", Color(0xFF00E676)),
+    GuideItemData(4, Icons.Default.OpenWith, "Sürükle-Bırak", "Avucu yukarı çevir: Tut & sürükle · Geri çevir: Bırak", Color(0xFFFFB74D)),
+    GuideItemData(5, Icons.Default.Done, "Çift Tık & DPI", "[2x] hızlı çift tık · [DPI -/+] imleç hızı", Color(0xFF00D2FF)),
+    GuideItemData(6, Icons.Default.Refresh, "Dönen Kadran", "Sayfayı yukarı ve aşağı kaydırır (Scroll)", Color(0xFF00D2FF)),
+    GuideItemData(7, Icons.AutoMirrored.Filled.ArrowBack, "Geri & İleri [◀ ▶]", "Tarayıcıda önceki/sonraki sayfa geçişi", Color(0xFF00D2FF)),
+    GuideItemData(8, Icons.Default.Add, "Kısayollar [+]", "Klavye, medya ve sunum özel kısayolları", Color(0xFF00D2FF)),
+    GuideItemData(9, Icons.Default.Settings, "Uzun Basma", "Boş alana uzun bas: Masaüstünü göster (Win+D)", Color(0xFFAAAAAA)),
+    GuideItemData(10, Icons.Default.Bluetooth, "Hızlı Bağlan", "Son bağlı cihaza tek dokunuşla bağlanır", Color(0xFF00D2FF))
 )
 
 private val GuideCardShape = RoundedCornerShape(14.dp)
@@ -1319,6 +2056,9 @@ private fun SettingsScreen(
     onNavigateBack: () -> Unit
 ) {
     val sensitivity by settingsManager.sensitivity.collectAsStateWithLifecycle()
+    val mouseAcceleration by settingsManager.mouseAcceleration.collectAsStateWithLifecycle()
+    val pinchClickEnabled by settingsManager.pinchClickEnabled.collectAsStateWithLifecycle()
+    val pinchSensitivity by settingsManager.pinchSensitivity.collectAsStateWithLifecycle()
     val leftHandedMode by settingsManager.leftHandedMode.collectAsStateWithLifecycle()
     val scrollSpeed by settingsManager.scrollSpeed.collectAsStateWithLifecycle()
     val invertScroll by settingsManager.invertScroll.collectAsStateWithLifecycle()
@@ -1423,6 +2163,137 @@ private fun SettingsScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Text("+", fontSize = 16.sp, textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick DPI Presets
+            item(key = "settings_dpi_presets") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(0.92f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val presets = listOf("Düşük" to 10f, "Orta" to 20f, "Yüksek" to 35f)
+                    presets.forEach { (label, value) ->
+                        val isSelected = sensitivity.toInt() == value.toInt()
+                        Button(
+                            onClick = { settingsManager.setSensitivity(value) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(28.dp),
+                            shape = RoundSmallShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSelected) Color(0xFF003366) else Color(0xFF141414),
+                                contentColor = if (isSelected) Color(0xFF00D2FF) else Color(0xFFCCCCCC)
+                            ),
+                            border = if (isSelected) BorderCyan else BorderGray2E,
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Text(label, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Mouse Acceleration Curve
+            item(key = "settings_mouse_acceleration") {
+                Button(
+                    onClick = { settingsManager.setMouseAcceleration(!mouseAcceleration) },
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .height(36.dp),
+                    shape = RoundButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF141414),
+                        contentColor = Color.White
+                    ),
+                    border = BorderGray2E,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "İvme Eğrisi",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (mouseAcceleration) "Açık" else "Kapalı",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (mouseAcceleration) Color(0xFF00D2FF) else Color(0xFFAAAAAA)
+                        )
+                    }
+                }
+            }
+
+            // Pinch Click (Sensor-based Double Pinch → Left Click)
+            item(key = "settings_pinch_click") {
+                Button(
+                    onClick = { settingsManager.setPinchClickEnabled(!pinchClickEnabled) },
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .height(36.dp),
+                    shape = RoundButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF141414),
+                        contentColor = Color.White
+                    ),
+                    border = BorderGray2E,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Çift Çimdik Tık",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (pinchClickEnabled) "Açık" else "Kapalı",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (pinchClickEnabled) Color(0xFF00D2FF) else Color(0xFFAAAAAA)
+                        )
+                    }
+                }
+            }
+
+            if (pinchClickEnabled) {
+                item(key = "settings_pinch_sensitivity") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(0.92f),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val levels = listOf("Sert" to 1, "Orta" to 2, "Hafif" to 3)
+                        levels.forEach { (label, level) ->
+                            val isSelected = pinchSensitivity == level
+                            Button(
+                                onClick = { settingsManager.setPinchSensitivity(level) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(28.dp),
+                                shape = RoundSmallShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isSelected) Color(0xFF003366) else Color(0xFF141414),
+                                    contentColor = if (isSelected) Color(0xFF00D2FF) else Color(0xFFCCCCCC)
+                                ),
+                                border = if (isSelected) BorderCyan else BorderGray2E,
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(label, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }

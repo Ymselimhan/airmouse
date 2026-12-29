@@ -221,6 +221,83 @@ class HidReportSender {
         }
     }
 
+    /**
+     * Send a single keyboard key tap (press + release).
+     */
+    fun sendKeyTap(modifiers: Int, keyCode: Int) {
+        if (!isReady()) return
+        synchronized(sequenceLock) {
+            sendKeyboardReport(modifiers = modifiers, keys = intArrayOf(keyCode))
+            Thread.sleep(15)
+            sendKeyboardReport(modifiers = 0, keys = null)
+            Thread.sleep(12)
+        }
+    }
+
+    /**
+     * Stream live typed text as HID keystrokes (supports Turkish-Q and US-EN layouts).
+     */
+    fun sendLiveText(text: String, turkishLayout: Boolean = true) {
+        if (!isReady() || text.isEmpty()) return
+        synchronized(sequenceLock) {
+            for (ch in text) {
+                val mapping = when (ch) {
+                    '\n' -> Pair(0, HidDescriptors.KEY_ENTER)
+                    '\t' -> Pair(0, HidDescriptors.KEY_TAB)
+                    '\b' -> Pair(0, HidDescriptors.KEY_BACKSPACE)
+                    else -> if (turkishLayout) charToHidTrQ(ch) else charToHid(ch)
+                }
+                if (mapping != null) {
+                    sendKeyboardReport(modifiers = mapping.first, keys = intArrayOf(mapping.second))
+                    Thread.sleep(15)
+                    sendKeyboardReport(modifiers = 0, keys = null)
+                    Thread.sleep(12)
+                }
+            }
+        }
+    }
+
+    private fun charToHidTrQ(c: Char): Pair<Int, Int>? {
+        return when (c) {
+            // Turkish-Q specific letters & punctuation
+            'ğ' -> Pair(0, 0x2F)
+            'Ğ' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x2F)
+            'ü' -> Pair(0, 0x30)
+            'Ü' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x30)
+            'ş' -> Pair(0, 0x33)
+            'Ş' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x33)
+            'i' -> Pair(0, 0x34)
+            'İ' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x34)
+            'ı' -> Pair(0, HidDescriptors.KEY_I)
+            'I' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_I)
+            'ö' -> Pair(0, 0x36)
+            'Ö' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x36)
+            'ç' -> Pair(0, 0x37)
+            'Ç' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x37)
+            '.' -> Pair(0, 0x38)
+            ':' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x38)
+            ',' -> Pair(0, 0x31)
+            ';' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x31)
+            '-' -> Pair(0, 0x2E)
+            '_' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x2E)
+            '*' -> Pair(0, 0x2D)
+            '?' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, 0x2D)
+            '"' -> Pair(0, 0x35)
+            '!' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_1)
+            '\'' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_2)
+            '^' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_3)
+            '+' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_4)
+            '%' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_5)
+            '&' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_6)
+            '/' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_7)
+            '(' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_8)
+            ')' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_9)
+            '=' -> Pair(HidDescriptors.MOD_LEFT_SHIFT, HidDescriptors.KEY_0)
+            '@' -> Pair(HidDescriptors.MOD_RIGHT_ALT, HidDescriptors.KEY_Q)
+            else -> charToHid(c)
+        }
+    }
+
     private fun charToHid(c: Char): Pair<Int, Int>? {
         return when {
             c in 'a'..'z' -> Pair(0, HidDescriptors.KEY_A + (c - 'a'))
